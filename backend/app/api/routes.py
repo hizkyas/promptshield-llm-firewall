@@ -11,7 +11,16 @@ from app.api.deps import get_current_user, hash_api_key
 from app.core.config import get_settings
 from app.core.metrics import metrics_registry
 from app.core.security import create_access_token, hash_password, verify_password
-from app.db.models import ApiKey, FirewallEvent, FirewallPolicy, RedTeamRun, User, WebhookTarget
+from app.db.models import (
+    ActiveResponseLog,
+    ApiKey,
+    FirewallEvent,
+    FirewallPolicy,
+    IntegrityBaseline,
+    RedTeamRun,
+    User,
+    WebhookTarget,
+)
 from app.db.session import get_db
 from app.ml.classifier import ensure_loaded, train_and_save
 from app.services.firewall import evaluate_inbound, evaluate_outbound, generate_canary_token
@@ -19,6 +28,12 @@ from app.services.rag_scanner import iter_protected_sse_stream, scan_rag_chunks
 from app.services.redteam import run_redteam_suite
 from app.services.siem_webhooks import dispatch_security_alert, format_cef_event
 from app.services.upstream_llm import call_upstream_llm
+from app.services.wazuh_engine import (
+    compute_wazuh_metadata,
+    evaluate_correlation_and_active_response,
+    upsert_fim_baseline,
+    verify_fim_integrity,
+)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -51,6 +66,17 @@ class ApiKeyCreateReq(BaseModel):
 
 class WebhookCreateReq(BaseModel):
     url: HttpUrl
+
+
+class FimBaselineReq(BaseModel):
+    resource_name: str = Field(min_length=2, max_length=160)
+    resource_type: Literal["system_prompt", "rag_doc"] = "system_prompt"
+    content: str = Field(min_length=1, max_length=20000)
+
+
+class FimVerifyReq(BaseModel):
+    resource_name: str = Field(min_length=2, max_length=160)
+    content: str = Field(min_length=1, max_length=20000)
 
 
 class PolicyUpdateReq(BaseModel):
@@ -233,6 +259,15 @@ def proxy_chat(
 
     metrics_registry.observe_firewall(final_action)
 
+    wazuh = compute_wazuh_metadata(
+        action=final_action,
+        attack_category=inbound["attack_category"],
+        risk_score=100 if canary_triggered else inbound["risk_score"],
+        pii_redactions=inbound["pii_redactions"] + outbound_pii,
+        canary_triggered=canary_triggered,
+        evasion_detected=inbound["evasion_detected"],
+    )
+
     event = FirewallEvent(
         user_id=user.id,
         action=final_action,
@@ -249,10 +284,15 @@ def proxy_chat(
         response_preview=response_text[:320],
         matched_rules_json=inbound["matched_rules"] + (["CANARY_LEAK_BLOCKED"] if canary_triggered else []),
         top_ngrams_json=inbound["top_ngrams"],
+        rule_level=wazuh["rule_level"],
+        mitre_atlas_json=wazuh["mitre_atlas"],
+        compliance_tags_json=wazuh["compliance_tags"],
     )
     db.add(event)
     db.commit()
     db.refresh(event)
+
+    corr = evaluate_correlation_and_active_response(db, user.id, event)
 
     if final_action == "blocked" or canary_triggered:
         dispatch_security_alert(
@@ -280,6 +320,11 @@ def proxy_chat(
         "evasion_detected": inbound["evasion_detected"],
         "matched_rules": event.matched_rules_json,
         "top_ngrams": event.top_ngrams_json,
+        "rule_level": event.rule_level,
+        "mitre_atlas": event.mitre_atlas_json,
+        "compliance_tags": event.compliance_tags_json,
+        "correlated_incident": corr["correlated_incident"],
+        "active_response_triggered": corr["active_response"],
         "upstream_provider": provider,
         "response": response_text,
     }
@@ -337,12 +382,27 @@ def scan_rag_context(
 
 
 @router.get("/telemetry", tags=["firewall"])
-def get_telemetry(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    events = list(
-        db.scalars(
-            select(FirewallEvent).where(FirewallEvent.user_id == user.id).order_by(FirewallEvent.created_at.desc()).limit(50)
-        ).all()
-    )
+def get_telemetry(
+    min_level: int = 0,
+    query: str = "",
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    stmt = select(FirewallEvent).where(FirewallEvent.user_id == user.id)
+    if min_level > 0:
+        stmt = stmt.where(FirewallEvent.rule_level >= min_level)
+    events = list(db.scalars(stmt.order_by(FirewallEvent.created_at.desc()).limit(50)).all())
+    if query.strip():
+        ql = query.strip().lower()
+        events = [
+            e
+            for e in events
+            if ql in e.prompt_preview.lower()
+            or ql in e.attack_category.lower()
+            or ql in e.owasp_code.lower()
+            or any(ql in t.lower() for t in (e.compliance_tags_json or []))
+            or any(ql in m.lower() for m in (e.mitre_atlas_json or []))
+        ]
     total = len(events)
     blocked = sum(1 for e in events if e.action == "blocked")
     redacted = sum(e.pii_redactions for e in events)
@@ -378,6 +438,10 @@ def get_telemetry(user: User = Depends(get_current_user), db: Session = Depends(
                 "response_preview": e.response_preview,
                 "matched_rules": e.matched_rules_json,
                 "top_ngrams": e.top_ngrams_json,
+                "rule_level": e.rule_level,
+                "mitre_atlas": e.mitre_atlas_json,
+                "compliance_tags": e.compliance_tags_json,
+                "correlated_incident": e.correlated_incident,
                 "created_at": e.created_at,
             }
             for e in events
@@ -565,3 +629,72 @@ def create_webhook(payload: WebhookCreateReq, user: User = Depends(get_current_u
     db.commit()
     db.refresh(wh)
     return {"id": wh.id, "url": wh.url, "secret": secret, "is_active": wh.is_active}
+
+
+@router.get("/xdr/active-responses", tags=["wazuh-xdr"])
+def list_active_responses(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(ActiveResponseLog).where(ActiveResponseLog.user_id == user.id).order_by(ActiveResponseLog.created_at.desc()).limit(30)
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "action_taken": r.action_taken,
+            "trigger_rule": r.trigger_rule,
+            "rule_level": r.rule_level,
+            "target_summary": r.target_summary,
+            "is_active": r.is_active,
+            "created_at": r.created_at,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/xdr/active-responses/{ar_id}/release", tags=["wazuh-xdr"])
+def release_active_response(ar_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rec = db.get(ActiveResponseLog, ar_id)
+    if not rec or rec.user_id != user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active response record not found.")
+    rec.is_active = False
+    if rec.action_taken == "suspend_api_keys":
+        keys = db.scalars(select(ApiKey).where(ApiKey.user_id == user.id)).all()
+        for k in keys:
+            k.is_active = True
+            k.suspended_reason = ""
+    db.commit()
+    return {"status": "released", "id": rec.id}
+
+
+@router.get("/fim/baselines", tags=["wazuh-xdr"])
+def list_fim_baselines(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(IntegrityBaseline).where(IntegrityBaseline.user_id == user.id).order_by(IntegrityBaseline.created_at.desc())
+    ).all()
+    return [
+        {
+            "id": b.id,
+            "resource_name": b.resource_name,
+            "resource_type": b.resource_type,
+            "sha256_hash": b.sha256_hash,
+            "status": b.status,
+            "last_checked_at": b.last_checked_at,
+        }
+        for b in rows
+    ]
+
+
+@router.post("/fim/baselines", status_code=status.HTTP_201_CREATED, tags=["wazuh-xdr"])
+def register_fim_baseline(payload: FimBaselineReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rec = upsert_fim_baseline(db, user.id, payload.resource_name.strip(), payload.resource_type, payload.content)
+    return {
+        "id": rec.id,
+        "resource_name": rec.resource_name,
+        "resource_type": rec.resource_type,
+        "sha256_hash": rec.sha256_hash,
+        "status": rec.status,
+    }
+
+
+@router.post("/fim/verify", tags=["wazuh-xdr"])
+def verify_fim(payload: FimVerifyReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return verify_fim_integrity(db, user.id, payload.resource_name.strip(), payload.content)
