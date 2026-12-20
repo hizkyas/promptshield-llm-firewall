@@ -28,6 +28,20 @@ class User(Base):
     events: Mapped[list["FirewallEvent"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
     redteam_runs: Mapped[list["RedTeamRun"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
     api_keys: Mapped[list["ApiKey"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
+    webhooks: Mapped[list["WebhookTarget"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
+
+
+class WebhookTarget(Base):
+    __tablename__ = "webhook_targets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    url: Mapped[str] = mapped_column(String(500), nullable=False)
+    secret: Mapped[str] = mapped_column(String(128), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    owner: Mapped["User"] = relationship(back_populates="webhooks")
 
 
 class ApiKey(Base):

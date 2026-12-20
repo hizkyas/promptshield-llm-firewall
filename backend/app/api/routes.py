@@ -2,8 +2,8 @@ import secrets
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, EmailStr, Field
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, EmailStr, Field, HttpUrl
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -11,12 +11,13 @@ from app.api.deps import get_current_user, hash_api_key
 from app.core.config import get_settings
 from app.core.metrics import metrics_registry
 from app.core.security import create_access_token, hash_password, verify_password
-from app.db.models import ApiKey, FirewallEvent, FirewallPolicy, RedTeamRun, User
+from app.db.models import ApiKey, FirewallEvent, FirewallPolicy, RedTeamRun, User, WebhookTarget
 from app.db.session import get_db
 from app.ml.classifier import ensure_loaded, train_and_save
 from app.services.firewall import evaluate_inbound, evaluate_outbound, generate_canary_token
 from app.services.rag_scanner import iter_protected_sse_stream, scan_rag_chunks
 from app.services.redteam import run_redteam_suite
+from app.services.siem_webhooks import dispatch_security_alert, format_cef_event
 from app.services.upstream_llm import call_upstream_llm
 
 router = APIRouter(prefix="/api/v1")
@@ -46,6 +47,10 @@ class RagScanReq(BaseModel):
 class ApiKeyCreateReq(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     rpm_limit: int = Field(default=120, ge=5, le=5000)
+
+
+class WebhookCreateReq(BaseModel):
+    url: HttpUrl
 
 
 class PolicyUpdateReq(BaseModel):
@@ -248,6 +253,19 @@ def proxy_chat(
     db.add(event)
     db.commit()
     db.refresh(event)
+
+    if final_action == "blocked" or canary_triggered:
+        dispatch_security_alert(
+            db,
+            user.id,
+            "firewall.blocked",
+            {
+                "event_id": event.id,
+                "owasp_code": event.owasp_code,
+                "risk_score": event.risk_score,
+                "matched_rules": event.matched_rules_json,
+            },
+        )
 
     return {
         "event_id": event.id,
@@ -520,3 +538,30 @@ def revoke_api_key(
     db.delete(rec)
     db.commit()
     return None
+
+
+@router.get("/telemetry/export.cef", tags=["siem"])
+def export_siem_cef(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    events = list(
+        db.scalars(
+            select(FirewallEvent).where(FirewallEvent.user_id == user.id).order_by(FirewallEvent.created_at.desc()).limit(200)
+        ).all()
+    )
+    body = "\n".join(format_cef_event(e) for e in events)
+    return PlainTextResponse(body, media_type="text/plain", headers={"Content-Disposition": 'attachment; filename="promptshield.cef"'})
+
+
+@router.get("/webhooks", tags=["siem"])
+def list_webhooks(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(WebhookTarget).where(WebhookTarget.user_id == user.id)).all()
+    return [{"id": w.id, "url": w.url, "is_active": w.is_active, "secret_preview": f"{w.secret[:6]}..."} for w in rows]
+
+
+@router.post("/webhooks", status_code=status.HTTP_201_CREATED, tags=["siem"])
+def create_webhook(payload: WebhookCreateReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    secret = secrets.token_hex(24)
+    wh = WebhookTarget(user_id=user.id, url=str(payload.url), secret=secret)
+    db.add(wh)
+    db.commit()
+    db.refresh(wh)
+    return {"id": wh.id, "url": wh.url, "secret": secret, "is_active": wh.is_active}
