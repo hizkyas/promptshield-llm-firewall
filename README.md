@@ -1,6 +1,7 @@
 # PromptShield — LLM Security Firewall & OWASP Red-Team Gateway
 
 [![CI](https://github.com/hizkyas/promptshield-llm-firewall/actions/workflows/ci.yml/badge.svg)](https://github.com/hizkyas/promptshield-llm-firewall/actions/workflows/ci.yml)
+[![CD](https://github.com/hizkyas/promptshield-llm-firewall/actions/workflows/cd.yml/badge.svg)](https://github.com/hizkyas/promptshield-llm-firewall/actions/workflows/cd.yml)
 [![CodeQL](https://github.com/hizkyas/promptshield-llm-firewall/actions/workflows/codeql.yml/badge.svg)](https://github.com/hizkyas/promptshield-llm-firewall/actions/workflows/codeql.yml)
 
 PromptShield is a full-stack AI Security reverse-proxy firewall that protects LLM and RAG applications against **OWASP LLM Top 10** attacks (prompt injection, indirect RAG poisoning, system-prompt leakage, tool/SQL abuse, and PII/API-key exfiltration).
@@ -28,3 +29,12 @@ npm install && npm run dev
 ```
 
 Open `http://localhost:3000`, click **Try 1-Click SOC Demo**, and explore the Firewall Playground, Traffic Logs, OWASP Red-Team Suite, Policy Engine, and ML Model Card.
+
+## Enterprise & Scale Capabilities
+
+- **Streaming SSE DLP Guard (`POST /api/v1/proxy/stream`):** Inspects rolling token buffers mid-stream and aborts generation on canary/secret leakage.
+- **Indirect RAG Context Firewall (`POST /api/v1/scan/context`):** Quarantines poisoned document chunks before they reach the LLM context window.
+- **Scoped API Keys & Redis Rate Limiting (`/api/v1/api-keys`):** Issues `SHA-256` hashed `ps_live_` keys with per-tenant sliding-window RPM quotas.
+- **Semantic Jailbreak Vector Guard (`backend/app/ml/semantic_guard.py`):** Cosine-similarity check against known OWASP attack archetypes.
+- **SIEM CEF Export & Signed Webhooks (`/api/v1/telemetry/export.cef`, `/api/v1/webhooks`):** ArcSight CEF logs + HMAC-SHA256 webhook alerts.
+- **Cloud & Observability:** Postgres + Redis Compose, `render.yaml`, `frontend/vercel.json`, `k6` load test (`loadtests/k6_firewall.js`), Grafana dashboard (`observability/grafana-dashboard.json`), and GHCR CD (`cd.yml`).

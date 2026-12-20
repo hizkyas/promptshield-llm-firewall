@@ -1,11 +1,40 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: promptshield
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-promptshield_dev_pw}
+      POSTGRES_DB: promptshield
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U promptshield"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   backend:
     build: ./backend
     restart: unless-stopped
     environment:
       ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://promptshield:${POSTGRES_PASSWORD:-promptshield_dev_pw}@postgres:5432/promptshield
+      REDIS_URL: redis://redis:6379/0
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-in-production}
       CORS_ORIGINS: http://localhost:3000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     ports:
       - "8000:8000"
 

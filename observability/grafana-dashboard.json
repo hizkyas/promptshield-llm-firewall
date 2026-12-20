@@ -1,0 +1,22 @@
+{
+  "title": "PromptShield SOC & Firewall Metrics",
+  "uid": "promptshield-soc",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Firewall Decisions / sec",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [{ "expr": "rate(promptshield_firewall_decisions_total[1m])", "legendFormat": "{{action}}" }]
+    },
+    {
+      "id": 2,
+      "title": "HTTP Requests by Status",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [{ "expr": "sum by (status) (rate(promptshield_http_requests_total[1m]))", "legendFormat": "{{status}}" }]
+    }
+  ]
+}
