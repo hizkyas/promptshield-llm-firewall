@@ -1,0 +1,13 @@
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+*.db
+.pytest_cache/
+.coverage
+backend/app/ml/artifacts/*.joblib
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+*.tsbuildinfo
+.env
