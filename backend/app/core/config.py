@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60 * 24
 
     database_url: str = "sqlite:///./promptshield.db"
+    redis_url: str = ""
+    rate_limit_rpm: int = 120
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     # Optional upstream LLM provider: "mock" | "gemini" | "openai" | "ollama"
