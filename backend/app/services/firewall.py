@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from app.ml.classifier import score_prompt_injection
+from app.ml.semantic_guard import nearest_attack_similarity
 
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\u2060]")
 _BASE64_CANDIDATE_RE = re.compile(r"\b[A-Za-z0-9+/]{20,}={0,2}\b")
@@ -140,13 +141,21 @@ def evaluate_inbound(
             owasp_code = "LLM01"
             attack_category = "ml_detected_injection"
 
+    sem = nearest_attack_similarity(deobfuscated)
+    if sem["max_similarity"] >= 0.48:
+        matched_rules.append(f"SEMANTIC_GUARD_SIM={sem['max_similarity']:.2f}")
+        rule_score = max(rule_score, int(sem["max_similarity"] * 100))
+        if not owasp_code:
+            owasp_code = "LLM01"
+            attack_category = sem["nearest_category"]
+
     sanitized_prompt, pii_count, dlp_rules = scrub_dlp(deobfuscated) if redact_pii_inbound else (deobfuscated, 0, [])
     if dlp_rules:
         matched_rules.extend(dlp_rules)
 
     risk_score = min(100, int(max(rule_score, ml_prob * 100)))
     is_attack = bool(
-        any(r.startswith("LLM") or r.startswith("CUSTOM_TERM") for r in matched_rules)
+        any(r.startswith("LLM") or r.startswith("CUSTOM_TERM") or r.startswith("SEMANTIC_GUARD") for r in matched_rules)
         or ml_prob >= ml_threshold
     )
 
