@@ -37,4 +37,7 @@ Open `http://localhost:3000`, click **Try 1-Click SOC Demo**, and explore the Fi
 - **Scoped API Keys & Redis Rate Limiting (`/api/v1/api-keys`):** Issues `SHA-256` hashed `ps_live_` keys with per-tenant sliding-window RPM quotas.
 - **Semantic Jailbreak Vector Guard (`backend/app/ml/semantic_guard.py`):** Cosine-similarity check against known OWASP attack archetypes.
 - **SIEM CEF Export & Signed Webhooks (`/api/v1/telemetry/export.cef`, `/api/v1/webhooks`):** ArcSight CEF logs + HMAC-SHA256 webhook alerts.
+- **Drop-In OpenAI-Compatible Proxy (`POST /v1/chat/completions`):** Supports `Authorization: Bearer ps_live_...`, JSON & SSE `stream: true`, and `X-PromptShield-*` verdict headers.
+- **Enterprise SOC Console:** Includes the **RAG Firewall** tab, **API Keys & SDK Snippet**, **SIEM CEF Export & Webhooks**, and **Policy-as-Code** JSON export.
+- **Kubernetes, Security & ADRs:** Helm chart with HPA (`k8s/promptshield/`), Dependabot (`.github/dependabot.yml`), and Architecture Decision Records (`docs/adr/`).
 - **Cloud & Observability:** Postgres + Redis Compose, `render.yaml`, `frontend/vercel.json`, `k6` load test (`loadtests/k6_firewall.js`), Grafana dashboard (`observability/grafana-dashboard.json`), and GHCR CD (`cd.yml`).
