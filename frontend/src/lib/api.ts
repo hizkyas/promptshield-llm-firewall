@@ -185,4 +185,65 @@ export const api = {
   getModelCard() {
     return req<ModelCard>("/api/v1/ml/model-card");
   },
+  scanRagContext(chunks: string[]) {
+    return req<{
+      total_chunks: number;
+      quarantined_chunks: number;
+      safe_chunks: number;
+      pii_redactions: number;
+      results: {
+        chunk_index: number;
+        safe: boolean;
+        action: string;
+        risk_score: number;
+        owasp_code: string;
+        matched_rules: string[];
+        sanitized_text: string;
+      }[];
+    }>("/api/v1/scan/context", {
+      method: "POST",
+      body: JSON.stringify({ chunks }),
+    });
+  },
+  listApiKeys() {
+    return req<{ id: string; name: string; prefix: string; rpm_limit: number; is_active: boolean; created_at: string }[]>(
+      "/api/v1/api-keys"
+    );
+  },
+  createApiKey(name: string, rpm_limit = 120) {
+    return req<{ id: string; name: string; api_key: string; prefix: string; rpm_limit: number }>("/api/v1/api-keys", {
+      method: "POST",
+      body: JSON.stringify({ name, rpm_limit }),
+    });
+  },
+  revokeApiKey(id: string) {
+    return fetch(`${API_BASE}/api/v1/api-keys/${id}`, {
+      method: "DELETE",
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+    });
+  },
+  listWebhooks() {
+    return req<{ id: string; url: string; is_active: boolean; secret_preview: string }[]>("/api/v1/webhooks");
+  },
+  createWebhook(url: string) {
+    return req<{ id: string; url: string; secret: string; is_active: boolean }>("/api/v1/webhooks", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    });
+  },
+  async downloadCef() {
+    const res = await fetch(`${API_BASE}/api/v1/telemetry/export.cef`, {
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+    });
+    if (!res.ok) throw new Error("CEF export failed");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "promptshield.cef";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 };
