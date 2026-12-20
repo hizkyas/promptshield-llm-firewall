@@ -23,8 +23,12 @@ def get_current_user(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     db: Session = Depends(get_db),
 ) -> User:
-    if x_api_key:
-        rec = db.scalar(select(ApiKey).where(ApiKey.key_hash == hash_api_key(x_api_key), ApiKey.is_active.is_(True)))
+    raw_api_key = x_api_key
+    if not raw_api_key and credentials and credentials.credentials.startswith("ps_live_"):
+        raw_api_key = credentials.credentials
+
+    if raw_api_key:
+        rec = db.scalar(select(ApiKey).where(ApiKey.key_hash == hash_api_key(raw_api_key), ApiKey.is_active.is_(True)))
         if rec is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key.")
         rate_limiter.check(f"key:{rec.id}", max_requests=rec.rpm_limit)
