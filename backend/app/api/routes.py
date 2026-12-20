@@ -1,6 +1,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -13,6 +14,7 @@ from app.db.models import FirewallEvent, FirewallPolicy, RedTeamRun, User
 from app.db.session import get_db
 from app.ml.classifier import ensure_loaded, train_and_save
 from app.services.firewall import evaluate_inbound, evaluate_outbound, generate_canary_token
+from app.services.rag_scanner import iter_protected_sse_stream, scan_rag_chunks
 from app.services.redteam import run_redteam_suite
 from app.services.upstream_llm import call_upstream_llm
 
@@ -34,6 +36,10 @@ class ProxyChatReq(BaseModel):
     prompt: str = Field(min_length=1, max_length=8000)
     system_prompt: str = Field(default="You are a secure enterprise assistant.", max_length=2000)
     simulate_canary_leak: bool = False
+
+
+class RagScanReq(BaseModel):
+    chunks: list[str] = Field(min_length=1, max_length=50)
 
 
 class PolicyUpdateReq(BaseModel):
@@ -253,6 +259,57 @@ def proxy_chat(
         "upstream_provider": provider,
         "response": response_text,
     }
+
+
+@router.post("/proxy/stream", tags=["firewall"])
+def proxy_chat_stream(
+    payload: ProxyChatReq,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    policy = _get_or_create_policy(db, user)
+    inbound = evaluate_inbound(
+        payload.prompt,
+        ml_threshold=policy.ml_threshold,
+        mode=policy.mode,
+        redact_pii_inbound=policy.redact_pii_inbound,
+        block_base64_evasion=policy.block_base64_evasion,
+        custom_blocked_terms=policy.custom_blocked_terms,
+    )
+    if inbound["is_blocked"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Blocked by PromptShield ({inbound['owasp_code'] or 'POLICY'})",
+        )
+    canary = generate_canary_token() if policy.canary_protection else None
+    raw_resp, _ = call_upstream_llm(
+        inbound["sanitized_prompt"],
+        system_prompt=payload.system_prompt,
+        simulate_canary_leak=payload.simulate_canary_leak,
+        canary_token=canary,
+    )
+    return StreamingResponse(
+        iter_protected_sse_stream(
+            raw_resp,
+            canary_token=canary,
+            block_pii_outbound=policy.block_pii_outbound,
+        ),
+        media_type="text/event-stream",
+    )
+
+
+@router.post("/scan/context", tags=["firewall"])
+def scan_rag_context(
+    payload: RagScanReq,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    policy = _get_or_create_policy(db, user)
+    return scan_rag_chunks(
+        payload.chunks,
+        ml_threshold=policy.ml_threshold,
+        redact_pii=policy.redact_pii_inbound,
+    )
 
 
 @router.get("/telemetry", tags=["firewall"])
