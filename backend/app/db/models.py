@@ -29,6 +29,42 @@ class User(Base):
     redteam_runs: Mapped[list["RedTeamRun"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
     api_keys: Mapped[list["ApiKey"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
     webhooks: Mapped[list["WebhookTarget"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
+    fim_baselines: Mapped[list["IntegrityBaseline"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
+    active_responses: Mapped[list["ActiveResponseLog"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
+
+
+class IntegrityBaseline(Base):
+    """Wazuh syscheck-inspired SHA-256 baseline for system prompts & RAG documents."""
+
+    __tablename__ = "integrity_baselines"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    resource_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(40), default="system_prompt")  # system_prompt | rag_doc
+    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="intact")  # intact | tampered
+    last_checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    owner: Mapped["User"] = relationship(back_populates="fim_baselines")
+
+
+class ActiveResponseLog(Base):
+    """Wazuh Active Response automated containment audit log."""
+
+    __tablename__ = "active_response_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    action_taken: Mapped[str] = mapped_column(String(64), nullable=False)  # suspend_api_keys | escalate_enforce
+    trigger_rule: Mapped[str] = mapped_column(String(80), nullable=False)
+    rule_level: Mapped[int] = mapped_column(Integer, default=12)
+    target_summary: Mapped[str] = mapped_column(String(200), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    owner: Mapped["User"] = relationship(back_populates="active_responses")
 
 
 class WebhookTarget(Base):
@@ -54,6 +90,7 @@ class ApiKey(Base):
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     rpm_limit: Mapped[int] = mapped_column(Integer, default=120)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    suspended_reason: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     owner: Mapped["User"] = relationship(back_populates="api_keys")
@@ -96,6 +133,10 @@ class FirewallEvent(Base):
     response_preview: Mapped[str] = mapped_column(Text, default="")
     matched_rules_json: Mapped[list] = mapped_column(JSON, default=list)
     top_ngrams_json: Mapped[list] = mapped_column(JSON, default=list)
+    rule_level: Mapped[int] = mapped_column(Integer, default=0)  # Wazuh-style 0-15 severity
+    mitre_atlas_json: Mapped[list] = mapped_column(JSON, default=list)
+    compliance_tags_json: Mapped[list] = mapped_column(JSON, default=list)
+    correlated_incident: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     owner: Mapped["User"] = relationship(back_populates="events")

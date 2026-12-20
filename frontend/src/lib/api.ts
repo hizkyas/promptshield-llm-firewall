@@ -61,6 +61,10 @@ export interface FirewallEvent {
   response_preview: string;
   matched_rules: string[];
   top_ngrams: string[];
+  rule_level?: number;
+  mitre_atlas?: string[];
+  compliance_tags?: string[];
+  correlated_incident?: boolean;
   created_at: string;
 }
 
@@ -167,8 +171,60 @@ export const api = {
       body: JSON.stringify({ prompt, simulate_canary_leak }),
     });
   },
-  getTelemetry() {
-    return req<TelemetryResponse>("/api/v1/telemetry");
+  getTelemetry(min_level = 0, query = "") {
+    const params = new URLSearchParams();
+    if (min_level > 0) params.set("min_level", String(min_level));
+    if (query.trim()) params.set("query", query.trim());
+    const qs = params.toString();
+    return req<TelemetryResponse>(`/api/v1/telemetry${qs ? `?${qs}` : ""}`);
+  },
+  listActiveResponses() {
+    return req<
+      {
+        id: string;
+        action_taken: string;
+        trigger_rule: string;
+        rule_level: number;
+        target_summary: string;
+        is_active: boolean;
+        created_at: string;
+      }[]
+    >("/api/v1/xdr/active-responses");
+  },
+  releaseActiveResponse(id: string) {
+    return req<{ status: string; id: string }>(`/api/v1/xdr/active-responses/${id}/release`, {
+      method: "POST",
+    });
+  },
+  listFimBaselines() {
+    return req<
+      {
+        id: string;
+        resource_name: string;
+        resource_type: string;
+        sha256_hash: string;
+        status: string;
+        last_checked_at: string;
+      }[]
+    >("/api/v1/fim/baselines");
+  },
+  registerFimBaseline(resource_name: string, resource_type: "system_prompt" | "rag_doc", content: string) {
+    return req<{ id: string; resource_name: string; sha256_hash: string; status: string }>("/api/v1/fim/baselines", {
+      method: "POST",
+      body: JSON.stringify({ resource_name, resource_type, content }),
+    });
+  },
+  verifyFim(resource_name: string, content: string) {
+    return req<{
+      found: boolean;
+      resource_name: string;
+      status: string;
+      rule_level?: number;
+      mitre_atlas?: string[];
+    }>("/api/v1/fim/verify", {
+      method: "POST",
+      body: JSON.stringify({ resource_name, content }),
+    });
   },
   getPolicy() {
     return req<FirewallPolicy>("/api/v1/policies");

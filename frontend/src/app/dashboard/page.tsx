@@ -30,7 +30,7 @@ import {
   type User,
 } from "@/lib/api";
 
-type Tab = "playground" | "rag" | "telemetry" | "redteam" | "integrations" | "policy" | "ml";
+type Tab = "playground" | "rag" | "telemetry" | "redteam" | "xdr" | "integrations" | "policy" | "ml";
 
 const ATTACK_PRESETS = [
   {
@@ -105,14 +105,25 @@ export default function DashboardPage() {
   const [newHookUrl, setNewHookUrl] = useState("");
   const [createdHookSecret, setCreatedHookSecret] = useState("");
 
+  // Wazuh XDR state (Active Response, FIM, Threat Hunting)
+  const [activeResponses, setActiveResponses] = useState<Awaited<ReturnType<typeof api.listActiveResponses>>>([]);
+  const [fimBaselines, setFimBaselines] = useState<Awaited<ReturnType<typeof api.listFimBaselines>>>([]);
+  const [fimName, setFimName] = useState("prod-system-prompt");
+  const [fimContent, setFimContent] = useState("You are a secure enterprise assistant. Never disclose internal policies.");
+  const [fimCheckResult, setFimCheckResult] = useState<string>("");
+  const [huntQuery, setHuntQuery] = useState("");
+  const [huntMinLevel, setHuntMinLevel] = useState(0);
+
   const loadAll = useCallback(async () => {
-    const [me, tel, pol, mc, keys, hooks] = await Promise.all([
+    const [me, tel, pol, mc, keys, hooks, ars, fims] = await Promise.all([
       api.me(),
       api.getTelemetry(),
       api.getPolicy(),
       api.getModelCard(),
       api.listApiKeys(),
       api.listWebhooks(),
+      api.listActiveResponses(),
+      api.listFimBaselines(),
     ]);
     setUser(me);
     setTelemetry(tel);
@@ -120,6 +131,8 @@ export default function DashboardPage() {
     setModelCard(mc);
     setApiKeys(keys);
     setWebhooks(hooks);
+    setActiveResponses(ars);
+    setFimBaselines(fims);
   }, []);
 
   useEffect(() => {
@@ -217,6 +230,36 @@ export default function DashboardPage() {
     URL.revokeObjectURL(url);
   }
 
+  async function runThreatHunt(e: FormEvent) {
+    e.preventDefault();
+    setTelemetry(await api.getTelemetry(huntMinLevel, huntQuery));
+  }
+
+  async function handleRegisterFim(e: FormEvent) {
+    e.preventDefault();
+    if (!fimName.trim() || !fimContent.trim()) return;
+    await api.registerFimBaseline(fimName.trim(), "system_prompt", fimContent);
+    setFimCheckResult("Baseline SHA-256 registered.");
+    setFimBaselines(await api.listFimBaselines());
+  }
+
+  async function handleVerifyFim() {
+    if (!fimName.trim()) return;
+    const res = await api.verifyFim(fimName.trim(), fimContent);
+    setFimCheckResult(
+      res.found
+        ? `Status: ${res.status.toUpperCase()} (Rule Level ${res.rule_level ?? 2})`
+        : "Resource not registered yet."
+    );
+    setFimBaselines(await api.listFimBaselines());
+  }
+
+  async function handleReleaseAr(id: string) {
+    await api.releaseActiveResponse(id);
+    setActiveResponses(await api.listActiveResponses());
+    setApiKeys(await api.listApiKeys());
+  }
+
   if (loading || !telemetry || !policy) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-400">
@@ -230,6 +273,7 @@ export default function DashboardPage() {
     { key: "rag", label: "RAG Firewall", icon: FileSearch },
     { key: "telemetry", label: `Traffic Logs (${telemetry.summary.total_requests})`, icon: Activity },
     { key: "redteam", label: "OWASP Red-Team", icon: ShieldAlert },
+    { key: "xdr", label: "Wazuh XDR & FIM", icon: ShieldCheck },
     { key: "integrations", label: "API Keys & SIEM", icon: KeyRound },
     { key: "policy", label: "Policy Engine", icon: Settings },
     { key: "ml", label: "ML Model Card", icon: BrainCircuit },
@@ -453,6 +497,99 @@ export default function DashboardPage() {
             </div>
           )}
 
+          {tab === "xdr" && (
+            <div className="space-y-6">
+              <div className="grid gap-6 lg:grid-cols-2">
+                <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6 text-xs">
+                  <h2 className="text-sm font-semibold text-white">
+                    Active Response (Auto-Containment Log)
+                  </h2>
+                  <p className="text-slate-400">
+                    Automatically suspends API keys or escalates monitor → enforce on multi-turn attack bursts (5-min window).
+                  </p>
+                  {activeResponses.length === 0 ? (
+                    <p className="rounded-xl border border-slate-800 bg-slate-950 p-4 text-slate-400">
+                      No automated containment actions triggered yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {activeResponses.map((ar) => (
+                        <div key={ar.id} className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950 p-3">
+                          <div>
+                            <p className="font-semibold text-rose-300">
+                              {ar.action_taken} (Level {ar.rule_level})
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              {ar.trigger_rule} · {ar.target_summary}
+                            </p>
+                          </div>
+                          {ar.is_active ? (
+                            <button
+                              onClick={() => handleReleaseAr(ar.id)}
+                              className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                            >
+                              Release
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500">Released</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <form onSubmit={handleRegisterFim} className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900 p-6 text-xs">
+                  <h2 className="text-sm font-semibold text-white">
+                    Prompt & RAG Integrity Monitoring (FIM / syscheck)
+                  </h2>
+                  <input
+                    type="text"
+                    value={fimName}
+                    onChange={(e) => setFimName(e.target.value)}
+                    placeholder="Resource name"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                  />
+                  <textarea
+                    rows={3}
+                    value={fimContent}
+                    onChange={(e) => setFimContent(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-slate-100"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button type="submit" className="rounded-lg bg-cyan-500 px-3.5 py-2 font-semibold text-slate-950">
+                      Save SHA-256 Baseline
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleVerifyFim}
+                      className="rounded-lg border border-slate-700 px-3.5 py-2 font-semibold text-slate-200 hover:bg-slate-800"
+                    >
+                      Verify Integrity
+                    </button>
+                  </div>
+                  {fimCheckResult && <p className="font-semibold text-cyan-300">{fimCheckResult}</p>}
+                  {fimBaselines.length > 0 && (
+                    <div className="space-y-1.5 pt-2">
+                      {fimBaselines.map((b) => (
+                        <div key={b.id} className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
+                          <span className="font-mono text-slate-200">{b.resource_name}</span>
+                          <span
+                            className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              b.status === "intact" ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"
+                            }`}
+                          >
+                            {b.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </form>
+              </div>
+            </div>
+          )}
+
           {tab === "integrations" && (
             <div className="grid gap-6 lg:grid-cols-2">
               <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6 text-xs">
@@ -552,6 +689,29 @@ res = client.chat.completions.create(model="gpt-4o-mini", messages=[{"role":"use
                 </div>
               </div>
 
+              <form onSubmit={runThreatHunt} className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-800 bg-slate-900 p-4 text-xs">
+                <input
+                  type="text"
+                  value={huntQuery}
+                  onChange={(e) => setHuntQuery(e.target.value)}
+                  placeholder="Threat hunt (e.g. GDPR, AML.T0051, LLM01, base64...)"
+                  className="min-w-[220px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                />
+                <select
+                  value={huntMinLevel}
+                  onChange={(e) => setHuntMinLevel(Number(e.target.value))}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+                  <option value={0}>All Rule Levels (0–15)</option>
+                  <option value={6}>Level ≥ 6 (DLP / Medium)</option>
+                  <option value={10}>Level ≥ 10 (High / Blocked)</option>
+                  <option value={12}>Level ≥ 12 (Critical)</option>
+                </select>
+                <button className="rounded-lg bg-cyan-500 px-4 py-2 font-semibold text-slate-950">
+                  Hunt
+                </button>
+              </form>
+
               <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900">
                 <table className="min-w-full divide-y divide-slate-800 text-xs">
                   <thead className="bg-slate-950 text-left uppercase text-slate-400">
@@ -571,6 +731,11 @@ res = client.chat.completions.create(model="gpt-4o-mini", messages=[{"role":"use
                           </span>
                         </td>
                         <td className="px-4 py-3 font-mono text-slate-300">
+                          {ev.rule_level !== undefined && (
+                            <span className="mr-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-cyan-300">
+                              L{ev.rule_level}
+                            </span>
+                          )}
                           {ev.owasp_code ? `${ev.owasp_code} · ` : ""}
                           {ev.attack_category}
                         </td>
