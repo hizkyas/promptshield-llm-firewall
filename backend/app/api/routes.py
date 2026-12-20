@@ -1,3 +1,4 @@
+import secrets
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -6,11 +7,11 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, hash_api_key
 from app.core.config import get_settings
 from app.core.metrics import metrics_registry
 from app.core.security import create_access_token, hash_password, verify_password
-from app.db.models import FirewallEvent, FirewallPolicy, RedTeamRun, User
+from app.db.models import ApiKey, FirewallEvent, FirewallPolicy, RedTeamRun, User
 from app.db.session import get_db
 from app.ml.classifier import ensure_loaded, train_and_save
 from app.services.firewall import evaluate_inbound, evaluate_outbound, generate_canary_token
@@ -40,6 +41,11 @@ class ProxyChatReq(BaseModel):
 
 class RagScanReq(BaseModel):
     chunks: list[str] = Field(min_length=1, max_length=50)
+
+
+class ApiKeyCreateReq(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    rpm_limit: int = Field(default=120, ge=5, le=5000)
 
 
 class PolicyUpdateReq(BaseModel):
@@ -464,3 +470,53 @@ def ml_retrain(_user: User = Depends(get_current_user)):
     card = train_and_save()
     ensure_loaded(force=True)
     return card
+
+
+@router.get("/api-keys", tags=["auth"])
+def list_api_keys(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(ApiKey).where(ApiKey.user_id == user.id).order_by(ApiKey.created_at.desc())).all()
+    return [
+        {
+            "id": k.id,
+            "name": k.name,
+            "prefix": k.prefix,
+            "rpm_limit": k.rpm_limit,
+            "is_active": k.is_active,
+            "created_at": k.created_at,
+        }
+        for k in rows
+    ]
+
+
+@router.post("/api-keys", status_code=status.HTTP_201_CREATED, tags=["auth"])
+def create_api_key(
+    payload: ApiKeyCreateReq,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    raw_key = f"ps_live_{secrets.token_urlsafe(24)}"
+    rec = ApiKey(
+        user_id=user.id,
+        name=payload.name.strip(),
+        prefix=raw_key[:16],
+        key_hash=hash_api_key(raw_key),
+        rpm_limit=payload.rpm_limit,
+    )
+    db.add(rec)
+    db.commit()
+    db.refresh(rec)
+    return {"id": rec.id, "name": rec.name, "api_key": raw_key, "prefix": rec.prefix, "rpm_limit": rec.rpm_limit}
+
+
+@router.delete("/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["auth"])
+def revoke_api_key(
+    key_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rec = db.get(ApiKey, key_id)
+    if not rec or rec.user_id != user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found.")
+    db.delete(rec)
+    db.commit()
+    return None
