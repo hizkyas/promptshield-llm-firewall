@@ -1,0 +1,50 @@
+{
+  "model_version": "ps-ml-v1.0.0",
+  "trained_at": "2026-12-20T12:42:10.916368+00:00",
+  "dataset_size": 60,
+  "benign_count": 30,
+  "attack_count": 30,
+  "cv_strategy": "5-fold StratifiedKFold",
+  "selected_model": "complement_nb",
+  "best_metrics": {
+    "accuracy": 0.9167,
+    "f1": 0.9206,
+    "roc_auc": 0.9811
+  },
+  "confusion_matrix": [
+    [
+      26,
+      4
+    ],
+    [
+      1,
+      29
+    ]
+  ],
+  "model_comparison": [
+    {
+      "model": "logistic_regression",
+      "cv_accuracy": 0.9167,
+      "cv_precision": 0.9032,
+      "cv_recall": 0.9333,
+      "cv_f1": 0.918,
+      "cv_roc_auc": 0.9778
+    },
+    {
+      "model": "complement_nb",
+      "cv_accuracy": 0.9167,
+      "cv_precision": 0.8788,
+      "cv_recall": 0.9667,
+      "cv_f1": 0.9206,
+      "cv_roc_auc": 0.9811
+    },
+    {
+      "model": "calibrated_linear_svc",
+      "cv_accuracy": 0.9,
+      "cv_precision": 0.8529,
+      "cv_recall": 0.9667,
+      "cv_f1": 0.9062,
+      "cv_roc_auc": 0.9733
+    }
+  ]
+}
