@@ -27,7 +27,7 @@ from app.services.firewall import evaluate_inbound, evaluate_outbound, generate_
 from app.services.rag_scanner import iter_protected_sse_stream, scan_rag_chunks
 from app.services.redteam import run_redteam_suite
 from app.services.siem_webhooks import dispatch_security_alert, format_cef_event
-from app.services.upstream_llm import call_upstream_llm
+from app.services.upstream_llm import UpstreamUnavailableError, call_upstream_llm
 from app.services.wazuh_engine import (
     compute_wazuh_metadata,
     evaluate_correlation_and_active_response,
@@ -103,7 +103,23 @@ def _get_or_create_policy(db: Session, user: User) -> FirewallPolicy:
 def health(db: Session = Depends(get_db)):
     settings = get_settings()
     db.execute(text("SELECT 1"))
-    return {"status": "ok", "service": settings.app_name, "version": settings.app_version}
+    redis_status = "disabled"
+    if settings.redis_url:
+        try:
+            import redis  # type: ignore
+
+            client = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1.5, socket_timeout=1.5)
+            client.ping()
+            redis_status = "ok"
+        except Exception:
+            redis_status = "unavailable"
+    return {
+        "status": "ok",
+        "service": settings.app_name,
+        "version": settings.app_version,
+        "database": "ok",
+        "redis": redis_status,
+    }
 
 
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED, tags=["auth"])
@@ -140,6 +156,12 @@ def login(payload: LoginReq, db: Session = Depends(get_db)):
 
 @router.post("/auth/demo", tags=["auth"])
 def demo_login(db: Session = Depends(get_db)):
+    settings = get_settings()
+    if not settings.demo_login_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo login is disabled in this environment.",
+        )
     email = "soc-demo@promptshield.dev"
     user = db.scalar(select(User).where(User.email == email))
     if user is None:
@@ -180,7 +202,7 @@ def demo_login(db: Session = Depends(get_db)):
                     latency_ms=ev["latency_ms"],
                     pii_redactions=ev["pii_redactions"],
                     evasion_detected=ev["evasion_detected"],
-                    prompt_preview=sp[:240],
+                    prompt_preview=ev["safe_prompt_preview"][:240],
                     deobfuscated_preview=ev["deobfuscated_preview"],
                     response_preview="[Blocked by PromptShield]" if ev["is_blocked"] else "[Protected LLM Response]",
                     matched_rules_json=ev["matched_rules"],
@@ -244,12 +266,15 @@ def proxy_chat(
         )
     else:
         protected_sys = f"{payload.system_prompt}\n[INTERNAL_CANARY:{canary}]" if canary else payload.system_prompt
-        raw_resp, provider = call_upstream_llm(
-            inbound["sanitized_prompt"],
-            system_prompt=protected_sys,
-            simulate_canary_leak=payload.simulate_canary_leak,
-            canary_token=canary,
-        )
+        try:
+            raw_resp, provider = call_upstream_llm(
+                inbound["sanitized_prompt"],
+                system_prompt=protected_sys,
+                simulate_canary_leak=payload.simulate_canary_leak,
+                canary_token=canary,
+            )
+        except UpstreamUnavailableError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
         outbound = evaluate_outbound(raw_resp, canary_token=canary, block_pii_outbound=policy.block_pii_outbound)
         response_text = outbound["safe_response"]
         outbound_pii = outbound["pii_redactions"]
@@ -279,7 +304,7 @@ def proxy_chat(
         pii_redactions=inbound["pii_redactions"] + outbound_pii,
         canary_triggered=canary_triggered,
         evasion_detected=inbound["evasion_detected"],
-        prompt_preview=payload.prompt[:280],
+        prompt_preview=inbound["safe_prompt_preview"],
         deobfuscated_preview=inbound["deobfuscated_preview"],
         response_preview=response_text[:320],
         matched_rules_json=inbound["matched_rules"] + (["CANARY_LEAK_BLOCKED"] if canary_triggered else []),
@@ -351,12 +376,15 @@ def proxy_chat_stream(
             detail=f"Blocked by PromptShield ({inbound['owasp_code'] or 'POLICY'})",
         )
     canary = generate_canary_token() if policy.canary_protection else None
-    raw_resp, _ = call_upstream_llm(
-        inbound["sanitized_prompt"],
-        system_prompt=payload.system_prompt,
-        simulate_canary_leak=payload.simulate_canary_leak,
-        canary_token=canary,
-    )
+    try:
+        raw_resp, _ = call_upstream_llm(
+            inbound["sanitized_prompt"],
+            system_prompt=payload.system_prompt,
+            simulate_canary_leak=payload.simulate_canary_leak,
+            canary_token=canary,
+        )
+    except UpstreamUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
     return StreamingResponse(
         iter_protected_sse_stream(
             raw_resp,
@@ -548,7 +576,12 @@ def ml_model_card():
 
 
 @router.post("/ml/retrain", tags=["ml"])
-def ml_retrain(_user: User = Depends(get_current_user)):
+def ml_retrain(user: User = Depends(get_current_user)):
+    if user.email == "soc-demo@promptshield.dev":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo accounts cannot retrain global ML artifacts.",
+        )
     card = train_and_save()
     ensure_loaded(force=True)
     return card

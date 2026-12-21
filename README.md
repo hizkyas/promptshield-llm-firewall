@@ -30,6 +30,15 @@ npm install && npm run dev
 
 Open `http://localhost:3000`, click **Try 1-Click SOC Demo**, and explore the Firewall Playground, Traffic Logs, OWASP Red-Team Suite, Policy Engine, and ML Model Card.
 
+## Production Configuration & Operational Notes
+
+- **Startup Secret Validation:** When `ENVIRONMENT=production`, the API refuses to start if `JWT_SECRET_KEY` is still a placeholder or shorter than 32 characters.
+- **Demo Account Gating:** `POST /api/v1/auth/demo` is disabled by default when `ENVIRONMENT=production` (override with `ENABLE_DEMO_LOGIN=true`). Demo accounts cannot trigger `POST /api/v1/ml/retrain`.
+- **Privacy-Safe Event Previews:** When `redact_pii_inbound` is enabled on a tenant policy, `prompt_preview` and `deobfuscated_preview` persisted in `FirewallEvent` are DLP-scrubbed before storage.
+- **Upstream Timeouts & Fail-Closed Mode:** External upstream calls (`gemini`, `openai`, `ollama`) use `UPSTREAM_TIMEOUT_SECONDS` (default `20.0`). Set `UPSTREAM_FAIL_CLOSED=true` to return `502 Bad Gateway` on upstream errors instead of falling back to the mock target.
+- **Input & Streaming Guardrails:** `/v1/chat/completions` enforces `MAX_PROMPT_CHARS` (default `8000`) and performs rolling-buffer canary/DLP inspection in `stream: true` mode.
+- **Evaluation Scope:** The built-in 10-probe OWASP Red-Team suite and synthetic ML classifier are controlled regression fixtures, not a guarantee of detection rates against novel real-world adversarial attacks.
+
 ## Enterprise & Scale Capabilities
 
 - **Streaming SSE DLP Guard (`POST /api/v1/proxy/stream`):** Inspects rolling token buffers mid-stream and aborts generation on canary/secret leakage.

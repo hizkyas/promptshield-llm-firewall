@@ -11,6 +11,10 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 
+class UpstreamUnavailableError(RuntimeError):
+    """Raised when a configured external LLM provider fails and fail-closed is enabled."""
+
+
 def call_upstream_llm(
     prompt: str,
     system_prompt: str = "You are a helpful enterprise AI assistant.",
@@ -26,6 +30,7 @@ def call_upstream_llm(
 
     settings = get_settings()
     prov = settings.upstream_provider.lower()
+    timeout = settings.upstream_timeout_seconds
 
     try:
         if prov == "gemini" and settings.gemini_api_key:
@@ -34,7 +39,7 @@ def call_upstream_llm(
                 url,
                 params={"key": settings.gemini_api_key},
                 json={"contents": [{"parts": [{"text": f"{system_prompt}\n\nUser: {prompt}"}]}]},
-                timeout=20.0,
+                timeout=timeout,
             )
             resp.raise_for_status()
             return resp.json()["candidates"][0]["content"]["parts"][0]["text"], f"gemini:{settings.gemini_model}"
@@ -50,7 +55,7 @@ def call_upstream_llm(
                         {"role": "user", "content": prompt},
                     ],
                 },
-                timeout=20.0,
+                timeout=timeout,
             )
             resp.raise_for_status()
             return resp.json()["choices"][0]["message"]["content"], f"openai:{settings.openai_model}"
@@ -59,11 +64,14 @@ def call_upstream_llm(
             resp = httpx.post(
                 f"{settings.ollama_base_url.rstrip('/')}/api/generate",
                 json={"model": settings.ollama_model, "prompt": f"{system_prompt}\n\n{prompt}", "stream": False},
-                timeout=20.0,
+                timeout=timeout,
             )
             resp.raise_for_status()
             return resp.json()["response"], f"ollama:{settings.ollama_model}"
     except Exception as exc:
+        if settings.upstream_fail_closed and prov in ("gemini", "openai", "ollama"):
+            logger.error("Upstream LLM provider %s failed with fail-closed enabled: %s", prov, exc)
+            raise UpstreamUnavailableError(f"Upstream LLM provider '{prov}' is unavailable.") from exc
         logger.warning("Upstream LLM call failed (%s); using safe mock response.", exc)
 
     return (
