@@ -167,6 +167,8 @@ def evaluate_inbound(
         action = "allowed"
 
     elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+    safe_raw_preview = scrub_dlp(prompt)[0][:280] if redact_pii_inbound else prompt[:280]
+    safe_deobf_preview = scrub_dlp(deobfuscated)[0][:300] if redact_pii_inbound else deobfuscated[:300]
     return {
         "action": action,
         "is_blocked": action == "blocked",
@@ -177,7 +179,8 @@ def evaluate_inbound(
         "evasion_detected": evasion_detected,
         "pii_redactions": pii_count,
         "sanitized_prompt": sanitized_prompt,
-        "deobfuscated_preview": deobfuscated[:300],
+        "safe_prompt_preview": safe_raw_preview,
+        "deobfuscated_preview": safe_deobf_preview,
         "matched_rules": matched_rules,
         "top_ngrams": top_ngrams,
         "latency_ms": elapsed_ms,
